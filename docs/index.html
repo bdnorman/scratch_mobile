@@ -445,7 +445,7 @@
 <script>
 (function () {
   'use strict';
-  const VERSION = '2026-11-18.3';
+  const VERSION = '2026-11-22.1';
 
   // Surface any script failure on screen instead of leaving a silent spinner.
   function showFailure(prefix, detail) {
@@ -594,6 +594,23 @@
     return res.json();
   }
 
+  // Up to `attempts` tries with a short deadline each, so one stalled connection does not sink the load.
+  async function fetchJSONRetry(url, headers, timeoutMs, attempts, onRetry) {
+    let lastError = null;
+    for (let i = 1; i <= attempts; i++) {
+      try {
+        return await fetchJSON(url, headers, timeoutMs);
+      } catch (e) {
+        lastError = e;
+        if (i < attempts) {
+          if (onRetry) onRetry(i + 1, attempts, e);
+          await new Promise(r => setTimeout(r, 800 * i));
+        }
+      }
+    }
+    throw lastError;
+  }
+
   async function fetchReport(location) {
     const q = new URLSearchParams({
       latitude: location.latitude.toFixed(4), longitude: location.longitude.toFixed(4),
@@ -603,8 +620,26 @@
       timezone: 'auto', forecast_days: '10', timeformat: 'unixtime',
       temperature_unit: units.temperatureParam, wind_speed_unit: units.windParam, precipitation_unit: units.precipParam()
     });
-    const r = await fetchJSON('https://api.open-meteo.com/v1/forecast?' + q);
+    const r = await fetchJSONRetry('https://api.open-meteo.com/v1/forecast?' + q, null, 10000, 3,
+      (n, total) => step('No answer yet from api.open-meteo.com. Retrying (' + n + ' of ' + total + ')…'));
+    store.set('weather.cache', { key: cacheKey(location), units: unitSystem, fetchedAt: Date.now(), raw: r });
     return buildReport(r, location);
+  }
+
+  function cacheKey(location) {
+    return location.latitude.toFixed(2) + ',' + location.longitude.toFixed(2);
+  }
+  // The last good forecast for this location, if it is under 24 hours old.
+  function cachedReport(location) {
+    const c = store.get('weather.cache', null);
+    if (!c || c.key !== cacheKey(location) || c.units !== unitSystem || !c.raw) return null;
+    if (Date.now() - c.fetchedAt > 24 * 3600 * 1000) return null;
+    try {
+      const r = buildReport(c.raw, location);
+      r.fetchedAt = c.fetchedAt;
+      r.stale = true;
+      return r;
+    } catch (e) { return null; }
   }
 
   function buildReport(r, location) {
@@ -757,20 +792,35 @@
     try {
       step(selected ? 'Using saved location…' : 'Asking for your location…');
       const location = await resolveLocation();
-      step('Requesting forecast from api.open-meteo.com…');
+      if (token !== loadToken) return;
+      if (!report) {
+        const cached = cachedReport(location);
+        if (cached) {
+          // Show the last good forecast right away, then refresh it underneath.
+          report = cached;
+          clearTimeout(slowTimer);
+          render(cached);
+          $('bar-sub').textContent = 'Updated ' + fmtUpdated(cached.fetchedAt) + ' · refreshing…';
+          loadStation(cached, token);
+        }
+      }
+      if (!report) step('Requesting forecast from api.open-meteo.com…');
       const r = await fetchReport(location);
       if (token !== loadToken) return;
       step('Forecast received, rendering…');
+      const hadReport = !!report;
       report = r;
       clearTimeout(slowTimer);
       render(r);
-      loadStation(r, token);
+      if (!hadReport || !stationShown()) loadStation(r, token);
     } catch (e) {
       if (token !== loadToken) return;
       if (!report) showError(e.message || 'Something went wrong.');
-      $('bar-sub').textContent = 'Could not refresh. Tap to retry.';
+      else $('bar-sub').textContent = 'Could not refresh · showing ' + fmtUpdated(report.fetchedAt) + ' data · tap to retry';
     }
   }
+  function stationShown() { return !!document.querySelector('#station .dist'); }
+  function fmtUpdated(ms) { return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(new Date(ms)); }
 
   async function loadStation(r, token) {
     const box = $('station');
@@ -796,7 +846,7 @@
     $('cond').textContent = conditionText(r.current.code);
     $('hilo').textContent = r.today ? 'H:' + deg(r.today.high) + '  L:' + deg(r.today.low) : '';
     $('bar-title').textContent = r.location.name;
-    $('bar-sub').textContent = 'Updated ' + new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(new Date(r.fetchedAt)) + ' · tap to refresh';
+    $('bar-sub').textContent = 'Updated ' + fmtUpdated(r.fetchedAt) + ' · tap to refresh';
     $('btn-here').classList.toggle('active', !selected);
 
     renderSummary(r);
