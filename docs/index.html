@@ -381,7 +381,7 @@
     </section>
 
     <footer class="attribution">
-      Forecast by <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>. Station data by NOAA.<br>
+      <span id="provider-note">Forecast by <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.</span> Station data by NOAA.<br>
       Daily chance of precipitation is the highest hourly value between sunrise and sunset. Tap a day for the hourly breakdown.<br>
       <span id="version"></span>
     </footer>
@@ -434,6 +434,10 @@
         <div class="group-title" style="padding:8px 0 0; text-transform:none; letter-spacing:0;">Automatic shows the sky in light mode and black in dark mode.</div>
       </div>
     </div>
+    <div class="group" id="diag-group" style="padding:10px 14px 12px;">
+      <div class="group-title" style="padding:0 0 6px;">Diagnostics</div>
+      <pre id="diag" style="margin:0; font: 11px/1.5 ui-monospace, Menlo, monospace; color: rgba(255,255,255,0.75); white-space: pre-wrap; word-break: break-word;"></pre>
+    </div>
     <div class="group" id="results" hidden></div>
   </div>
 </div>
@@ -445,7 +449,7 @@
 <script>
 (function () {
   'use strict';
-  const VERSION = '2026-11-22.1';
+  const VERSION = '2026-11-29.1';
 
   // Surface any script failure on screen instead of leaving a silent spinner.
   function showFailure(prefix, detail) {
@@ -468,6 +472,25 @@
     set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignore */ } },
     remove(key) { try { localStorage.removeItem(key); } catch (e) { /* ignore */ } }
   };
+
+  // ---------- Diagnostics ----------
+  // A short log of recent forecast requests, shown in the locations sheet, so a stall can be reported precisely.
+  let diagEntries = store.get('weather.diag', []);
+  function logDiag(text) {
+    const stamp = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    diagEntries.push(stamp + '  ' + text);
+    diagEntries = diagEntries.slice(-14);
+    store.set('weather.diag', diagEntries);
+  }
+  function browserName() {
+    const ua = navigator.userAgent || '';
+    if (/CriOS/.test(ua)) return 'Chrome for iOS';
+    if (/FxiOS/.test(ua)) return 'Firefox for iOS';
+    if (/iPhone|iPad/.test(ua) && !/Safari\//.test(ua)) return 'in-app browser (not Safari)';
+    if (/Safari\//.test(ua) && !/Chrome\//.test(ua)) return 'Safari';
+    return 'other browser';
+  }
+  if (navigator.standalone) logDiag('opened from Home Screen');
 
   // ---------- Units ----------
   function defaultUnits() {
@@ -595,12 +618,16 @@
   }
 
   // Up to `attempts` tries with a short deadline each, so one stalled connection does not sink the load.
-  async function fetchJSONRetry(url, headers, timeoutMs, attempts, onRetry) {
+  async function fetchJSONRetry(url, headers, timeoutMs, attempts, onRetry, label) {
     let lastError = null;
     for (let i = 1; i <= attempts; i++) {
+      const started = Date.now();
       try {
-        return await fetchJSON(url, headers, timeoutMs);
+        const value = await fetchJSON(url, headers, timeoutMs);
+        logDiag((label || 'request') + ' attempt ' + i + ': ok in ' + (Date.now() - started) + ' ms');
+        return value;
       } catch (e) {
+        logDiag((label || 'request') + ' attempt ' + i + ': failed after ' + (Date.now() - started) + ' ms (' + e.message + ')');
         lastError = e;
         if (i < attempts) {
           if (onRetry) onRetry(i + 1, attempts, e);
@@ -620,10 +647,130 @@
       timezone: 'auto', forecast_days: '10', timeformat: 'unixtime',
       temperature_unit: units.temperatureParam, wind_speed_unit: units.windParam, precipitation_unit: units.precipParam()
     });
-    const r = await fetchJSONRetry('https://api.open-meteo.com/v1/forecast?' + q, null, 10000, 3,
-      (n, total) => step('No answer yet from api.open-meteo.com. Retrying (' + n + ' of ' + total + ')…'));
+    let r;
+    try {
+      r = await fetchJSONRetry('https://api.open-meteo.com/v1/forecast?' + q, null, 8000, 2,
+        (n, total) => step('No answer yet from api.open-meteo.com. Retrying (' + n + ' of ' + total + ')…'), 'open-meteo');
+    } catch (primaryError) {
+      // Fall back to the US National Weather Service, which covers US locations without a key.
+      step('Open-Meteo did not answer. Trying the National Weather Service…');
+      const started = Date.now();
+      try {
+        r = await fetchNWSRaw(location);
+        logDiag('nws fallback: ok in ' + (Date.now() - started) + ' ms');
+      } catch (fallbackError) {
+        logDiag('nws fallback: failed after ' + (Date.now() - started) + ' ms (' + fallbackError.message + ')');
+        throw primaryError;
+      }
+    }
     store.set('weather.cache', { key: cacheKey(location), units: unitSystem, fetchedAt: Date.now(), raw: r });
     return buildReport(r, location);
+  }
+
+  // ---------- National Weather Service fallback (US only) ----------
+  const NWS_HEADERS = { 'Accept': 'application/geo+json' };
+  const COMPASS_DEGREES = { N: 0, NNE: 22, NE: 45, ENE: 67, E: 90, ESE: 112, SE: 135, SSE: 157, S: 180, SSW: 202, SW: 225, WSW: 247, W: 270, WNW: 292, NW: 315, NNW: 337 };
+  function nwsCode(text) {
+    const t = (text || '').toLowerCase();
+    if (t.includes('thunder')) return 95;
+    if (t.includes('sleet') || t.includes('freezing')) return 66;
+    if (t.includes('snow') || t.includes('flurr')) return t.includes('heavy') ? 75 : 73;
+    if (t.includes('drizzle')) return 51;
+    if (t.includes('shower')) return t.includes('heavy') ? 82 : 80;
+    if (t.includes('rain')) return t.includes('heavy') ? 65 : (t.includes('light') || t.includes('chance')) ? 61 : 63;
+    if (t.includes('fog') || t.includes('haze') || t.includes('smoke')) return 45;
+    if (t.includes('mostly cloudy') || t.includes('overcast')) return 3;
+    if (t.includes('partly')) return 2;
+    if (t.includes('mostly sunny') || t.includes('mostly clear')) return 1;
+    if (t.includes('sunny') || t.includes('clear')) return 0;
+    return 3;
+  }
+  function nwsWind(str) {
+    const m = /(\d+)(?:\s*to\s*(\d+))?\s*mph/i.exec(str || '');
+    if (!m) return null;
+    const mph = Number(m[2] || m[1]);
+    return units.imperial ? mph : mph * 1.609344;
+  }
+  function fromF(f) { return units.imperial ? f : (f - 32) * 5 / 9; }
+  function fromC(c) { return units.imperial ? c * 9 / 5 + 32 : c; }
+  function localHour(unix, tz) {
+    return Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(new Date(unix * 1000)));
+  }
+  // Sunrise equation (NOAA/Meeus simplification). `anyUnixOnDay` is an instant near local noon of the day.
+  // Returns unix seconds, or null in polar day or night.
+  function sunTimes(anyUnixOnDay, lat, lon) {
+    const rad = Math.PI / 180;
+    const J = anyUnixOnDay / 86400 + 2440587.5;
+    const n = Math.round(J - 2451545.0 + 0.0008);
+    const Jstar = n - lon / 360;
+    const M = ((357.5291 + 0.98560028 * Jstar) % 360 + 360) % 360;
+    const C = 1.9148 * Math.sin(M * rad) + 0.02 * Math.sin(2 * M * rad) + 0.0003 * Math.sin(3 * M * rad);
+    const lambda = ((M + C + 180 + 102.9372) % 360 + 360) % 360;
+    const Jtransit = 2451545.0 + Jstar + 0.0053 * Math.sin(M * rad) - 0.0069 * Math.sin(2 * lambda * rad);
+    const sinDec = Math.sin(lambda * rad) * Math.sin(23.4397 * rad);
+    const cosH = (Math.sin(-0.833 * rad) - Math.sin(lat * rad) * sinDec) / (Math.cos(lat * rad) * Math.cos(Math.asin(sinDec)));
+    if (cosH < -1 || cosH > 1) return null;
+    const H = Math.acos(cosH) / rad;
+    const toUnix = jd => Math.round((jd - 2440587.5) * 86400);
+    return { sunrise: toUnix(Jtransit - H / 360), sunset: toUnix(Jtransit + H / 360) };
+  }
+  // Fetches the NWS hourly forecast and reshapes it like an Open-Meteo response so the rest of the app is unchanged.
+  async function fetchNWSRaw(location) {
+    const point = await fetchJSON('https://api.weather.gov/points/' + location.latitude.toFixed(4) + ',' + location.longitude.toFixed(4), NWS_HEADERS, 10000);
+    const props = point.properties || {};
+    if (!props.forecastHourly) throw new Error('The National Weather Service has no forecast for this location.');
+    const tz = props.timeZone || 'UTC';
+    const hourlyRes = await fetchJSON(props.forecastHourly, NWS_HEADERS, 12000);
+    const periods = (hourlyRes.properties && hourlyRes.properties.periods) || [];
+    if (!periods.length) throw new Error('The National Weather Service returned no hourly forecast.');
+
+    const h = { time: [], temperature_2m: [], precipitation_probability: [], precipitation: [], weather_code: [], is_day: [], visibility: [], dew_point_2m: [], uv_index: [] };
+    for (const p of periods) {
+      const t = Math.floor(Date.parse(p.startTime) / 1000);
+      if (!isFinite(t) || typeof p.temperature !== 'number') continue;
+      h.time.push(t);
+      h.temperature_2m.push(p.temperatureUnit === 'C' ? fromC(p.temperature) : fromF(p.temperature));
+      h.precipitation_probability.push(p.probabilityOfPrecipitation && p.probabilityOfPrecipitation.value != null ? p.probabilityOfPrecipitation.value : null);
+      h.precipitation.push(null);
+      h.weather_code.push(nwsCode(p.shortForecast));
+      h.is_day.push(p.isDaytime ? 1 : 0);
+      h.visibility.push(null);
+      const dew = p.dewpoint && p.dewpoint.value != null ? p.dewpoint.value : null;
+      h.dew_point_2m.push(dew == null ? null : (/degF/.test(p.dewpoint.unitCode || '') ? fromF(dew) : fromC(dew)));
+      h.uv_index.push(null);
+    }
+    if (!h.time.length) throw new Error('The National Weather Service returned no usable hours.');
+
+    const d = { time: [], weather_code: [], temperature_2m_max: [], temperature_2m_min: [], sunrise: [], sunset: [], uv_index_max: [], precipitation_probability_max: [], precipitation_sum: [] };
+    let lastKey = null;
+    h.time.forEach((t, i) => {
+      const key = dayKey(t, tz);
+      if (key !== lastKey) {
+        lastKey = key;
+        const start = t - localHour(t, tz) * 3600;
+        const sun = sunTimes(start + 12 * 3600, location.latitude, location.longitude);
+        d.time.push(start); d.weather_code.push(h.weather_code[i]);
+        d.temperature_2m_max.push(h.temperature_2m[i]); d.temperature_2m_min.push(h.temperature_2m[i]);
+        d.sunrise.push(sun ? sun.sunrise : null); d.sunset.push(sun ? sun.sunset : null);
+        d.uv_index_max.push(null); d.precipitation_probability_max.push(h.precipitation_probability[i]); d.precipitation_sum.push(null);
+      } else {
+        const j = d.time.length - 1;
+        d.weather_code[j] = Math.max(d.weather_code[j], h.weather_code[i]);
+        d.temperature_2m_max[j] = Math.max(d.temperature_2m_max[j], h.temperature_2m[i]);
+        d.temperature_2m_min[j] = Math.min(d.temperature_2m_min[j], h.temperature_2m[i]);
+        const pop = h.precipitation_probability[i];
+        if (pop != null && (d.precipitation_probability_max[j] == null || pop > d.precipitation_probability_max[j])) d.precipitation_probability_max[j] = pop;
+      }
+    });
+
+    const first = periods[0];
+    const current = {
+      time: h.time[0], temperature_2m: h.temperature_2m[0],
+      relative_humidity_2m: first.relativeHumidity && first.relativeHumidity.value != null ? first.relativeHumidity.value : null,
+      apparent_temperature: h.temperature_2m[0], is_day: first.isDaytime ? 1 : 0, weather_code: h.weather_code[0],
+      wind_speed_10m: nwsWind(first.windSpeed), wind_direction_10m: COMPASS_DEGREES[first.windDirection] ?? 0, wind_gusts_10m: null, surface_pressure: null
+    };
+    return { provider: 'nws', timezone: tz, utc_offset_seconds: 0, current, hourly: h, daily: d };
   }
 
   function cacheKey(location) {
@@ -672,7 +819,7 @@
     };
     const todayKey = dayKey(c.time, tz);
     const today = daily.find(x => dayKey(x.time, tz) === todayKey) || daily[0];
-    return { location, tz, current, hourly, daily, today, fetchedAt: Date.now() };
+    return { location, tz, current, hourly, daily, today, fetchedAt: Date.now(), provider: r.provider || 'open-meteo' };
   }
 
   // ---------- Stations ----------
@@ -848,6 +995,9 @@
     $('bar-title').textContent = r.location.name;
     $('bar-sub').textContent = 'Updated ' + fmtUpdated(r.fetchedAt) + ' · tap to refresh';
     $('btn-here').classList.toggle('active', !selected);
+    $('provider-note').textContent = r.provider === 'nws'
+      ? 'Forecast by the US National Weather Service (Open-Meteo did not answer).'
+      : 'Forecast by Open-Meteo.';
 
     renderSummary(r);
     renderHourly(r);
@@ -956,11 +1106,11 @@
       el('div', 'note', note)
     ]));
 
-    const uv = c.uv ?? (t ? t.uvMax : 0) ?? 0;
+    const uv = c.uv ?? (t ? t.uvMax : null);
     box.appendChild(tile('UV Index', [
-      el('div', 'value', String(Math.round(uv))),
-      el('div', 'label', uvLabel(uv)),
-      meter('uv', uv / 11),
+      el('div', 'value', uv != null ? String(Math.round(uv)) : '--'),
+      el('div', 'label', uv != null ? uvLabel(uv) : 'Unavailable'),
+      meter('uv', (uv || 0) / 11),
       el('div', 'note', t && t.uvMax != null ? "Today's max is " + Math.round(t.uvMax) + '.' : '')
     ]));
 
@@ -972,11 +1122,11 @@
       el('div', 'note', secondary ? (showSunset ? 'Sunrise' : 'Sunset') + ': ' + fmtClock(secondary, r.tz) : '')
     ]));
 
-    const wind = el('div', 'value', String(Math.round(c.wind)));
+    const wind = el('div', 'value', c.wind != null ? String(Math.round(c.wind)) : '--');
     wind.appendChild(el('small', null, units.windLabel));
     box.appendChild(tile('Wind', [
       wind,
-      el('div', 'label', 'From the ' + compass(c.windDir)),
+      el('div', 'label', c.windDir != null ? 'From the ' + compass(c.windDir) : ''),
       el('div', 'note', c.gusts != null ? 'Gusts up to ' + Math.round(c.gusts) + ' ' + units.windLabel + '.' : '')
     ]));
 
@@ -987,7 +1137,7 @@
     ]));
 
     box.appendChild(tile('Humidity', [
-      el('div', 'value', c.humidity + '%'),
+      el('div', 'value', c.humidity != null ? c.humidity + '%' : '--'),
       el('div', 'note', c.dewPoint != null ? 'The dew point is ' + deg(c.dewPoint) + ' right now.' : '')
     ]));
 
@@ -997,12 +1147,12 @@
       el('div', 'note', v == null ? 'Visibility is unavailable.' : v >= 16000 ? 'Perfectly clear view.' : v >= 8000 ? "It's fairly clear right now." : v >= 2000 ? 'Visibility is somewhat reduced.' : 'Visibility is poor.')
     ]));
 
-    const pressure = el('div', 'value', units.pressure(c.pressure));
-    pressure.appendChild(el('small', null, units.pressureLabel));
+    const pressure = el('div', 'value', c.pressure != null ? units.pressure(c.pressure) : '--');
+    if (c.pressure != null) pressure.appendChild(el('small', null, units.pressureLabel));
     box.appendChild(tile('Pressure', [
       pressure,
-      meter('pressure', (c.pressure - 970) / 70),
-      el('div', 'note', 'Surface pressure.')
+      c.pressure != null ? meter('pressure', (c.pressure - 970) / 70) : null,
+      el('div', 'note', c.pressure != null ? 'Surface pressure.' : 'Not provided by this forecast source.')
     ]));
   }
 
@@ -1153,6 +1303,7 @@
       const del = el('button', 'del', 'Remove'); del.addEventListener('click', () => removeSaved(i));
       row.appendChild(main); row.appendChild(del); box.appendChild(row);
     });
+    $('diag').textContent = 'Browser: ' + browserName() + '\nVersion: ' + VERSION + '\n' + (diagEntries.length ? diagEntries.join('\n') : 'No requests logged yet.');
     $('unit-f').setAttribute('aria-pressed', String(units.imperial));
     $('unit-c').setAttribute('aria-pressed', String(!units.imperial));
   }
@@ -1202,7 +1353,7 @@
   $('version').textContent = 'Version ' + VERSION;
 
   // Exposed for tests.
-  window.WeatherLogic = { daytimeMax, rangeMax, buildReport, normalizeCode };
+  window.WeatherLogic = { daytimeMax, rangeMax, buildReport, normalizeCode, sunTimes, nwsCode };
 
   load();
 })();

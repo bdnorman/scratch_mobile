@@ -65,6 +65,9 @@ WeatherAppTests/
 `docs/index.html` is a standalone, mobile-friendly web version of the same app with the same
 daytime-only precipitation rule and nearest-station card. It needs no build step.
 
+- If Open-Meteo does not answer, the web version falls back to the US National Weather
+  Service for US locations, and a Diagnostics section in the locations screen logs each
+  forecast request.
 - Instant preview from this branch:
   https://raw.githack.com/bdnorman/scratch_mobile/claude/ios-weather-app-daytime-precip-234tc4/docs/index.html
 - Permanent URL: enable GitHub Pages (repository Settings, Pages, "Deploy from a branch",
