@@ -102,8 +102,15 @@
   // Paste the Firebase web app config here to share matrices live
   // (Firebase console → Project settings → Your apps → SDK setup and config).
   // These values are meant to be public; Firestore security rules control access.
-  // While this is null, each matrix is saved only in this browser.
-  const FIREBASE_CONFIG = window.CHILL_MATRIX_FIREBASE_CONFIG || null;
+  // Set it to null to save each matrix only in this browser instead.
+  const FIREBASE_CONFIG = window.CHILL_MATRIX_FIREBASE_CONFIG || {
+    apiKey: 'AIzaSyAJ1lRXC8ukq-crLR1XW9s9gsZDzYNVCqo',
+    authDomain: 'chill-matrix-69a50.firebaseapp.com',
+    projectId: 'chill-matrix-69a50',
+    storageBucket: 'chill-matrix-69a50.firebasestorage.app',
+    messagingSenderId: '336273246915',
+    appId: '1:336273246915:web:d79e0e3b37d5dfbf513076',
+  };
   const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/13.5.1/';
 
   const svg = document.getElementById('plot');
