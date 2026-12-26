@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Chill Matrix</title>
+<style>
+  :root { color-scheme: light; --ink:#20252b; --muted:#747d87; --line:#cbd2d9; --accent:#3867d6; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; padding:32px 20px; background:#f6f8fa; color:var(--ink);
+         font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+  main { width:min(900px,100%); margin:0 auto; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:20px; }
+  h1 { margin:0; font-size:24px; font-weight:650; letter-spacing:-.5px; }
+  button { border:0; border-radius:9px; padding:11px 16px; background:var(--ink); color:white; white-space:nowrap;
+           font:600 14px inherit; cursor:pointer; }
+  button:hover { background:#3a424b; }
+  .actions { display:flex; align-items:center; gap:9px; }
+  .save-btn { background:#e8edf5; color:#263344; }
+  .save-btn:hover { background:#dbe4f1; }
+  .save-status { min-height:16px; margin-top:10px; color:var(--muted); font-size:12px; }
+  button:focus-visible, input:focus-visible { outline:3px solid #a9c1ff; outline-offset:2px; }
+  .hint { margin:0 0 14px; color:var(--muted); font-size:13px; }
+  .card { background:white; border:1px solid #e5e9ed; border-radius:16px; padding:18px; box-shadow:0 8px 28px #17212b0a; }
+  .plot-wrap { position:relative; width:100%; aspect-ratio:1.35 / 1; min-height:350px; }
+  svg { width:100%; height:100%; display:block; overflow:visible; touch-action:manipulation; }
+  .axis { stroke:#333b44; stroke-width:1.7; }
+  .tick { stroke:#9aa3ad; stroke-width:1; }
+  .zero { fill:var(--muted); font-size:12px; }
+  .axis-label { fill:#343c45; font-size:14px; font-weight:600; }
+  .quadrant { fill:#f9fafb; }
+  .quadrant.alt { fill:#f5f7fa; }
+  .person-dot { fill:var(--accent); stroke:white; stroke-width:2; }
+  .person-label { fill:#20252b; font-size:13px; font-weight:600; paint-order:stroke; stroke:white; stroke-width:4px; stroke-linejoin:round; }
+  .placing { cursor:crosshair; }
+  .placing .plot-bg { fill:#edf3ff; }
+  .legend { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:10px; color:var(--muted); font-size:12px; }
+  .people { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+  .chip { display:flex; align-items:center; gap:7px; border:1px solid #e5e9ed; border-radius:999px; padding:6px 10px; font-size:12px; background:#fff; }
+  .chip button { padding:0; color:#8a929b; background:transparent; font-size:16px; line-height:1; }
+  .chip button:hover { color:#c0392b; background:transparent; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); }
+  @media print {
+    @page { size: landscape; margin: 0; }
+    body { padding:0; background:white; min-height:auto; }
+    header, .hint, .legend, .people, .save-status { display:none !important; }
+    .card { border:0; box-shadow:none; border-radius:0; padding:10mm; }
+    .plot-wrap { aspect-ratio:auto; min-height:0; }
+    svg { width:100%; height:auto; max-height:92vh; }
+    #hitArea { display:none; }
+  }
+  @media(max-width:600px) { body{padding:22px 12px} header{flex-direction:column; align-items:flex-start} h1{font-size:21px} .actions{gap:6px} .actions button{padding:10px 11px; font-size:13px} .card{padding:10px} .plot-wrap{min-height:310px;aspect-ratio:1 / 1} .axis-label{font-size:12px} }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>The Chill Matrix</h1>
+    <div class="actions">
+      <button id="newBtn" type="button" class="save-btn">New Matrix</button>
+      <button id="saveBtn" type="button" class="save-btn">↓ Save PDF</button>
+      <button id="addBtn" type="button">＋ Add person</button>
+    </div>
+  </header>
+  <p class="hint" id="hint">Add a person, then click anywhere on the graph to place their name.</p>
+  <section class="card">
+    <div class="plot-wrap" id="plotWrap">
+      <svg id="plot" viewBox="0 0 800 590" role="img" aria-label="Four-quadrant chill matrix. Not chill to chill from left to right; can't chill to can chill from bottom to top.">
+        <rect class="quadrant alt" x="90" y="55" width="310" height="225" rx="4"/>
+        <rect class="quadrant" x="400" y="55" width="310" height="225" rx="4"/>
+        <rect class="quadrant" x="90" y="280" width="310" height="225" rx="4"/>
+        <rect class="quadrant alt" x="400" y="280" width="310" height="225" rx="4"/>
+        <rect class="plot-bg" x="90" y="55" width="620" height="450" fill="transparent"/>
+        <line class="axis" x1="90" y1="280" x2="710" y2="280"/>
+        <line class="axis" x1="400" y1="505" x2="400" y2="55"/>
+        <path class="axis" d="M702 273 L710 280 L702 287" fill="none"/>
+        <path class="axis" d="M393 63 L400 55 L407 63" fill="none"/>
+        <text class="zero" x="410" y="297">0,0</text>
+        <text class="axis-label" x="90" y="264" text-anchor="start">Not chill</text>
+        <text class="axis-label" x="710" y="264" text-anchor="end">Chill</text>
+        <text class="axis-label" x="400" y="28" text-anchor="middle">Can chill</text>
+        <text class="axis-label" x="400" y="565" text-anchor="middle">Can’t chill</text>
+        <rect id="hitArea" x="90" y="55" width="620" height="450" fill="transparent" style="cursor:default"/>
+        <g id="peopleLayer"></g>
+      </svg>
+    </div>
+    <div class="legend"><span>← Less chill</span><span>More able to chill ↑</span><span>More chill →</span></div>
+    <div class="people" id="peopleList"></div>
+    <div class="save-status" id="saveStatus" aria-live="polite">Changes are saved automatically in this browser.</div>
+  </section>
+</main>
+<script>
+(() => {
+  const svg = document.getElementById('plot');
+  const hitArea = document.getElementById('hitArea');
+  const layer = document.getElementById('peopleLayer');
+  const addBtn = document.getElementById('addBtn');
+  const saveBtn = document.getElementById('saveBtn');
+  const newBtn = document.getElementById('newBtn');
+  const hint = document.getElementById('hint');
+  const list = document.getElementById('peopleList');
+  const saveStatus = document.getElementById('saveStatus');
+  const NS = 'http://www.w3.org/2000/svg';
+  const STORAGE_KEY = 'chill-matrix-people-v1';
+  const bounds = { left:90, right:710, top:55, bottom:505 };
+  let pendingName = null;
+  let people = loadPeople();
+
+  function loadPeople() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+      return Array.isArray(saved) ? saved.filter(p => p && typeof p.name === 'string' && Number.isFinite(p.x) && Number.isFinite(p.y)) : [];
+    } catch (_) { return []; }
+  }
+
+  function persist(showStatus = false) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(people));
+      saveStatus.textContent = showStatus ? 'Saved in this browser.' : 'Changes saved automatically.';
+      return true;
+    } catch (_) {
+      saveStatus.textContent = 'Browser storage is unavailable. Use Save to download a backup.';
+      return false;
+    }
+  }
+
+  function saveBackup() {
+    persist(true);
+    // Build a clean, print-ready copy of the current graph. The browser's
+    // print dialog lets the user save it directly as a PDF.
+    const graph = svg.cloneNode(true);
+    const hit = graph.querySelector('#hitArea');
+    if (hit) hit.remove();
+    graph.setAttribute('width', '800');
+    graph.setAttribute('height', '590');
+    graph.style.width = '100%';
+    graph.style.height = 'auto';
+    graph.style.maxHeight = '92vh';
+    const printable = `<!doctype html><html><head><meta charset="utf-8"><title>Chill Matrix</title>
+      <style>
+        /* Zero page margin keeps the browser from printing its own
+           header/footer text (URL, date, page number) around the matrix. */
+        @page { size: landscape; margin: 0; }
+        * { box-sizing:border-box; }
+        html, body { margin:0; padding:0; background:white; }
+        body { padding:10mm; color:#20252b; font-family:Arial,sans-serif; }
+        svg { display:block; width:100%; height:auto; max-height:92vh; margin:0 auto; }
+        .axis { stroke:#333b44; stroke-width:1.7; }
+        .zero { fill:#747d87; font-size:12px; }
+        .axis-label { fill:#343c45; font-size:14px; font-weight:600; }
+        .quadrant { fill:#f9fafb; }
+        .quadrant.alt { fill:#f5f7fa; }
+        .person-dot { fill:#3867d6; stroke:white; stroke-width:2; }
+        .person-label { fill:#20252b; font-size:13px; font-weight:600; paint-order:stroke; stroke:white; stroke-width:4px; stroke-linejoin:round; }
+        @media print { body { padding:10mm; } svg { max-height:none; } }
+      </style></head><body>
+      ${graph.outerHTML}
+      <script>window.addEventListener('load', () => setTimeout(() => window.print(), 250));<\/script>
+      </body></html>`;
+    const win = window.open('', '_blank');
+    if (!win) {
+      saveStatus.textContent = 'Pop-up blocked. Allow pop-ups for this page, then try Save PDF again.';
+      return;
+    }
+    win.document.open();
+    win.document.write(printable);
+    win.document.close();
+    saveStatus.textContent = 'PDF print dialog opened · choose “Save as PDF” as the destination.';
+  }
+
+  function addPerson() {
+    const name = prompt('What is their name?');
+    if (!name || !name.trim()) return;
+    pendingName = name.trim();
+    hint.textContent = `Click the graph to place ${pendingName}.`;
+    hitArea.style.cursor = 'crosshair';
+    document.getElementById('plotWrap').classList.add('placing');
+  }
+
+  function graphPoint(event) {
+    const point = svg.createSVGPoint();
+    point.x = event.clientX; point.y = event.clientY;
+    return point.matrixTransform(svg.getScreenCTM().inverse());
+  }
+
+  function placePerson(event) {
+    if (!pendingName) return;
+    const p = graphPoint(event);
+    const x = Math.max(bounds.left + 8, Math.min(bounds.right - 8, p.x));
+    const y = Math.max(bounds.top + 8, Math.min(bounds.bottom - 8, p.y));
+    people.push({ id: (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`), name:pendingName, x, y });
+    pendingName = null;
+    hint.textContent = 'Add another person, or drag a name to reposition them.';
+    hitArea.style.cursor = 'default';
+    document.getElementById('plotWrap').classList.remove('placing');
+    render();
+    persist();
+  }
+
+  function render() {
+    layer.replaceChildren();
+    people.forEach(person => {
+      const g = document.createElementNS(NS, 'g');
+      g.setAttribute('transform', `translate(${person.x},${person.y})`);
+      g.style.cursor = 'grab';
+      g.style.touchAction = 'none';
+      const circle = document.createElementNS(NS, 'circle');
+      circle.setAttribute('r','9'); circle.setAttribute('class','person-dot');
+      const label = document.createElementNS(NS, 'text');
+      label.setAttribute('x','13'); label.setAttribute('y','4');
+      label.setAttribute('class','person-label'); label.textContent = person.name;
+      g.append(circle,label);
+      let dragging = false;
+      let moved = false;
+      g.addEventListener('pointerdown', e => {
+        if (e.button !== undefined && e.button !== 0) return;
+        dragging = true; moved = false;
+        g.setPointerCapture(e.pointerId);
+        g.style.cursor='grabbing';
+        e.preventDefault(); e.stopPropagation();
+      });
+      g.addEventListener('pointermove', e => {
+        if (!dragging) return;
+        const pos = graphPoint(e);
+        person.x = Math.max(bounds.left+8, Math.min(bounds.right-8, pos.x));
+        person.y = Math.max(bounds.top+8, Math.min(bounds.bottom-8, pos.y));
+        moved = true;
+        g.setAttribute('transform', `translate(${person.x},${person.y})`);
+      });
+      const finishDrag = () => {
+        if (!dragging) return;
+        dragging = false; g.style.cursor='grab';
+        if (moved) persist();
+      };
+      g.addEventListener('pointerup', finishDrag);
+      g.addEventListener('pointercancel', finishDrag);
+      layer.append(g);
+    });
+    list.replaceChildren();
+    people.forEach(person => {
+      const chip=document.createElement('span'); chip.className='chip';
+      const dot=document.createElement('i'); dot.className='dot';
+      const name=document.createElement('span'); name.textContent=person.name;
+      const remove=document.createElement('button'); remove.type='button'; remove.setAttribute('aria-label',`Remove ${person.name}`); remove.textContent='×';
+      remove.addEventListener('click',()=>{people=people.filter(p=>p.id!==person.id);render();persist();});
+      chip.append(dot,name,remove); list.append(chip);
+    });
+  }
+
+  function newMatrix() {
+    if (people.length && !confirm('Start a new matrix? This removes everyone from the graph.')) return;
+    people = [];
+    pendingName = null;
+    document.getElementById('plotWrap').classList.remove('placing');
+    try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+    render();
+    hint.textContent = 'Add a person, then click anywhere on the graph to place their name.';
+    saveStatus.textContent = 'New matrix started.';
+  }
+
+  addBtn.addEventListener('click', addPerson);
+  saveBtn.addEventListener('click', saveBackup);
+  newBtn.addEventListener('click', newMatrix);
+  hitArea.addEventListener('click', placePerson);
+  render();
+})();
+</script>
+</body>
+</html>

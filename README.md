@@ -76,3 +76,13 @@ daytime-only precipitation rule and nearest-station card. It needs no build step
 
 Open it in Safari on your iPhone, allow location access, and use Share, "Add to Home Screen"
 to get a full-screen app icon.
+
+## Chill Matrix
+
+`docs/chill-matrix/index.html` is a separate single-page app served at
+https://bdnorman.github.io/scratch_mobile/chill-matrix/. Place people on a
+four-quadrant "chill" graph, drag them around, and export the graph as a PDF.
+People are saved in the browser's local storage. **New Matrix** clears the
+graph and that saved state. **Save PDF** opens a print window containing only
+the matrix, with zero page margins so the browser adds no header or footer
+text; printing the main page directly also hides everything but the matrix.
