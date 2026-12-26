@@ -15,7 +15,7 @@
   button { border:0; border-radius:9px; padding:11px 16px; background:var(--ink); color:white; white-space:nowrap;
            font:600 14px inherit; cursor:pointer; }
   button:hover { background:#3a424b; }
-  .actions { display:flex; align-items:center; gap:9px; }
+  .actions { display:flex; align-items:center; gap:9px; flex-wrap:wrap; justify-content:flex-end; }
   .save-btn { background:#e8edf5; color:#263344; }
   .save-btn:hover { background:#dbe4f1; }
   .save-status { min-height:16px; margin-top:10px; color:var(--muted); font-size:12px; }
@@ -39,17 +39,22 @@
   .chip { display:flex; align-items:center; gap:7px; border:1px solid #e5e9ed; border-radius:999px; padding:6px 10px; font-size:12px; background:#fff; }
   .chip button { padding:0; color:#8a929b; background:transparent; font-size:16px; line-height:1; }
   .chip button:hover { color:#c0392b; background:transparent; }
+  [hidden] { display:none !important; }
+  .save-status.live::before { content:""; display:inline-block; width:7px; height:7px; margin-right:6px; border-radius:50%; background:#2ecc71; vertical-align:1px; }
+  .recent { margin-top:12px; padding-top:12px; border-top:1px solid #eef1f4; font-size:12px; color:var(--muted); display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; }
+  .recent a { color:var(--accent); text-decoration:none; border:1px solid #e5e9ed; border-radius:999px; padding:4px 9px; background:#fff; }
+  .recent a:hover { border-color:var(--accent); }
   .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); }
   @media print {
     @page { size: landscape; margin: 0; }
     body { padding:0; background:white; min-height:auto; }
-    header, .hint, .legend, .people, .save-status { display:none !important; }
+    header, .hint, .legend, .people, .save-status, .recent { display:none !important; }
     .card { border:0; box-shadow:none; border-radius:0; padding:10mm; }
     .plot-wrap { aspect-ratio:auto; min-height:0; }
     svg { width:100%; height:auto; max-height:92vh; }
     #hitArea { display:none; }
   }
-  @media(max-width:600px) { body{padding:22px 12px} header{flex-direction:column; align-items:flex-start} h1{font-size:21px} .actions{gap:6px} .actions button{padding:10px 11px; font-size:13px} .card{padding:10px} .plot-wrap{min-height:310px;aspect-ratio:1 / 1} .axis-label{font-size:12px} }
+  @media(max-width:600px) { body{padding:22px 12px} header{flex-direction:column; align-items:flex-start} .actions{justify-content:flex-start} h1{font-size:21px} .actions{gap:6px} .actions button{padding:10px 11px; font-size:13px} .card{padding:10px} .plot-wrap{min-height:310px;aspect-ratio:1 / 1} .axis-label{font-size:12px} }
 </style>
 </head>
 <body>
@@ -58,6 +63,7 @@
     <h1>The Chill Matrix</h1>
     <div class="actions">
       <button id="newBtn" type="button" class="save-btn">New Matrix</button>
+      <button id="shareBtn" type="button" class="save-btn">Share</button>
       <button id="saveBtn" type="button" class="save-btn">↓ Save PDF</button>
       <button id="addBtn" type="button">＋ Add person</button>
     </div>
@@ -86,46 +92,187 @@
     </div>
     <div class="legend"><span>← Less chill</span><span>More able to chill ↑</span><span>More chill →</span></div>
     <div class="people" id="peopleList"></div>
-    <div class="save-status" id="saveStatus" aria-live="polite">Changes are saved automatically in this browser.</div>
+    <div class="save-status" id="saveStatus" aria-live="polite">Loading matrix…</div>
+    <nav class="recent" id="recent" hidden></nav>
   </section>
 </main>
 <script>
 (() => {
+  // ---- Live collaboration ------------------------------------------------
+  // Paste the Firebase web app config here to share matrices live
+  // (Firebase console → Project settings → Your apps → SDK setup and config).
+  // These values are meant to be public; Firestore security rules control access.
+  // While this is null, each matrix is saved only in this browser.
+  const FIREBASE_CONFIG = window.CHILL_MATRIX_FIREBASE_CONFIG || null;
+  const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/13.5.1/';
+
   const svg = document.getElementById('plot');
   const hitArea = document.getElementById('hitArea');
   const layer = document.getElementById('peopleLayer');
   const addBtn = document.getElementById('addBtn');
   const saveBtn = document.getElementById('saveBtn');
   const newBtn = document.getElementById('newBtn');
+  const shareBtn = document.getElementById('shareBtn');
   const hint = document.getElementById('hint');
   const list = document.getElementById('peopleList');
   const saveStatus = document.getElementById('saveStatus');
+  const recentEl = document.getElementById('recent');
   const NS = 'http://www.w3.org/2000/svg';
-  const STORAGE_KEY = 'chill-matrix-people-v1';
+  const LEGACY_KEY = 'chill-matrix-people-v1';
+  const RECENT_KEY = 'chill-matrix-recent-v1';
+  const ID_PATTERN = /^[A-Za-z0-9]{10,40}$/;
   const bounds = { left:90, right:710, top:55, bottom:505 };
+  const LIVE_MESSAGE = 'Live · anyone with this link can view and edit.';
   let pendingName = null;
-  let people = loadPeople();
+  let people = [];
+  let draggingId = null;
+  let renderDeferred = false;
+  let store = null;
 
-  function loadPeople() {
+  // ---- Matrix identity and links -------------------------------------
+  function randomId(length) {
+    const chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    return Array.from(crypto.getRandomValues(new Uint8Array(length)), b => chars[b % chars.length]).join('');
+  }
+
+  function matrixUrl(id) {
+    const url = new URL(location.href);
+    url.search = ''; url.hash = '';
+    url.searchParams.set('m', id);
+    return url.toString();
+  }
+
+  function readRecent() {
     try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved.filter(p => p && typeof p.name === 'string' && Number.isFinite(p.x) && Number.isFinite(p.y)) : [];
+      const saved = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+      return Array.isArray(saved) ? saved.filter(r => r && ID_PATTERN.test(r.id)) : [];
     } catch (_) { return []; }
   }
 
-  function persist(showStatus = false) {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(people));
-      saveStatus.textContent = showStatus ? 'Saved in this browser.' : 'Changes saved automatically.';
-      return true;
-    } catch (_) {
-      saveStatus.textContent = 'Browser storage is unavailable. Use Save to download a backup.';
-      return false;
+  function rememberMatrix(id, names) {
+    const recent = readRecent();
+    const existing = recent.find(r => r.id === id);
+    const entry = { id, opened: Date.now(), names: names ?? existing?.names ?? [] };
+    const next = [entry, ...recent.filter(r => r.id !== id)].slice(0, 12);
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch (_) {}
+    renderRecent(next);
+  }
+
+  function renderRecent(recent = readRecent()) {
+    const others = recent.filter(r => r.id !== matrixId && r.names.length).slice(0, 8);
+    recentEl.hidden = others.length === 0;
+    recentEl.replaceChildren();
+    if (!others.length) return;
+    const label = document.createElement('span');
+    label.textContent = 'Your other matrices:';
+    recentEl.append(label);
+    others.forEach(r => {
+      const a = document.createElement('a');
+      a.href = matrixUrl(r.id);
+      const names = r.names.slice(0, 3).join(', ') + (r.names.length > 3 ? ` +${r.names.length - 3}` : '');
+      a.textContent = `${names} · ${new Date(r.opened).toLocaleDateString(undefined, { month:'short', day:'numeric' })}`;
+      recentEl.append(a);
+    });
+  }
+
+  // A link with ?m=<id> opens that matrix. The bare page reopens the matrix
+  // used most recently in this browser, or starts a new one.
+  let matrixId = new URLSearchParams(location.search).get('m');
+  let startedFresh = false;
+  if (!matrixId || !ID_PATTERN.test(matrixId)) {
+    matrixId = readRecent()[0]?.id || null;
+    if (!matrixId) { matrixId = randomId(14); startedFresh = true; }
+    history.replaceState(null, '', matrixUrl(matrixId));
+  }
+
+  function setStatus(text, live = false) {
+    saveStatus.textContent = text;
+    saveStatus.classList.toggle('live', live);
+  }
+
+  // ---- Storage: this browser only ------------------------------------
+  function localStore(id) {
+    const key = `chill-matrix:${id}`;
+    let listener = null;
+    const read = () => {
+      try { const v = JSON.parse(localStorage.getItem(key) || '{}'); return v && typeof v === 'object' ? v : {}; }
+      catch (_) { return {}; }
+    };
+    const emit = () => listener && listener(Object.entries(read()).map(([pid, p]) => ({ ...p, id: pid })));
+    const write = map => {
+      try { localStorage.setItem(key, JSON.stringify(map)); }
+      catch (_) { setStatus('Browser storage is unavailable, so changes will not be kept.'); }
+      emit();
+    };
+    window.addEventListener('storage', e => { if (e.key === key) emit(); });
+    return {
+      live: false,
+      subscribe(fn) { listener = fn; emit(); },
+      put(p) { const m = read(); m[p.id] = { name:p.name, x:p.x, y:p.y }; write(m); },
+      remove(pid) { const m = read(); delete m[pid]; write(m); },
+    };
+  }
+
+  // ---- Storage: shared live through Firestore ------------------------
+  async function firebaseStore(id) {
+    const [{ initializeApp }, fs] = await Promise.all([
+      import(FIREBASE_SDK + 'firebase-app.js'),
+      import(FIREBASE_SDK + 'firebase-firestore.js'),
+    ]);
+    const db = fs.getFirestore(initializeApp(FIREBASE_CONFIG));
+    if (FIREBASE_CONFIG.emulator) fs.connectFirestoreEmulator(db, FIREBASE_CONFIG.emulator.host, FIREBASE_CONFIG.emulator.port);
+    const col = fs.collection(db, 'matrices', id, 'people');
+    const failed = err => setStatus(`Couldn't save to the shared matrix (${err.code || err.message}). Check your connection and try again.`);
+    return {
+      live: true,
+      subscribe(fn) {
+        fs.onSnapshot(col, { includeMetadataChanges: true }, snap => {
+          fn(snap.docs.map(d => ({ ...d.data(), id: d.id })));
+          if (snap.metadata.fromCache) setStatus('Connecting to the shared matrix…');
+          else setStatus(LIVE_MESSAGE, true);
+        }, err => setStatus(`Couldn't load the shared matrix (${err.code || err.message}).`));
+      },
+      put(p) { fs.setDoc(fs.doc(col, p.id), { name:p.name, x:p.x, y:p.y, updatedAt: fs.serverTimestamp() }).catch(failed); },
+      remove(pid) { fs.deleteDoc(fs.doc(col, pid)).catch(failed); },
+    };
+  }
+
+  function receive(list) {
+    people = list
+      .filter(p => p && typeof p.name === 'string' && Number.isFinite(p.x) && Number.isFinite(p.y))
+      .map(p => ({ id:p.id, name:p.name.slice(0, 60), x:p.x, y:p.y }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    rememberMatrix(matrixId, people.map(p => p.name));
+    if (draggingId) renderDeferred = true;   // don't rebuild the dot under the user's finger
+    else render();
+  }
+
+  async function connect() {
+    if (FIREBASE_CONFIG) {
+      try { store = await firebaseStore(matrixId); }
+      catch (err) {
+        console.error(err);
+        store = localStore(matrixId);
+        setStatus("Couldn't reach live sharing, so changes are saved only in this browser for now.");
+      }
+    } else {
+      store = localStore(matrixId);
     }
+    // Carry over a matrix made before shareable links existed.
+    if (startedFresh) {
+      try {
+        const legacy = JSON.parse(localStorage.getItem(LEGACY_KEY) || '[]');
+        if (Array.isArray(legacy)) legacy
+          .filter(p => p && typeof p.name === 'string' && Number.isFinite(p.x) && Number.isFinite(p.y))
+          .forEach(p => store.put({ id: randomId(16), name:p.name, x:p.x, y:p.y }));
+        localStorage.removeItem(LEGACY_KEY);
+      } catch (_) {}
+    }
+    if (!store.live) setStatus('Saved in this browser only. Live sharing is not switched on yet.');
+    store.subscribe(receive);
   }
 
   function saveBackup() {
-    persist(true);
     // Build a clean, print-ready copy of the current graph. The browser's
     // print dialog lets the user save it directly as a PDF.
     const graph = svg.cloneNode(true);
@@ -171,7 +318,7 @@
   function addPerson() {
     const name = prompt('What is their name?');
     if (!name || !name.trim()) return;
-    pendingName = name.trim();
+    pendingName = name.trim().slice(0, 60);
     hint.textContent = `Click the graph to place ${pendingName}.`;
     hitArea.style.cursor = 'crosshair';
     document.getElementById('plotWrap').classList.add('placing');
@@ -184,20 +331,19 @@
   }
 
   function placePerson(event) {
-    if (!pendingName) return;
+    if (!pendingName || !store) return;
     const p = graphPoint(event);
     const x = Math.max(bounds.left + 8, Math.min(bounds.right - 8, p.x));
     const y = Math.max(bounds.top + 8, Math.min(bounds.bottom - 8, p.y));
-    people.push({ id: (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`), name:pendingName, x, y });
+    store.put({ id: randomId(16), name: pendingName, x, y });
     pendingName = null;
     hint.textContent = 'Add another person, or drag a name to reposition them.';
     hitArea.style.cursor = 'default';
     document.getElementById('plotWrap').classList.remove('placing');
-    render();
-    persist();
   }
 
   function render() {
+    renderDeferred = false;
     layer.replaceChildren();
     people.forEach(person => {
       const g = document.createElementNS(NS, 'g');
@@ -210,17 +356,16 @@
       label.setAttribute('x','13'); label.setAttribute('y','4');
       label.setAttribute('class','person-label'); label.textContent = person.name;
       g.append(circle,label);
-      let dragging = false;
       let moved = false;
       g.addEventListener('pointerdown', e => {
         if (e.button !== undefined && e.button !== 0) return;
-        dragging = true; moved = false;
+        draggingId = person.id; moved = false;
         g.setPointerCapture(e.pointerId);
         g.style.cursor='grabbing';
         e.preventDefault(); e.stopPropagation();
       });
       g.addEventListener('pointermove', e => {
-        if (!dragging) return;
+        if (draggingId !== person.id) return;
         const pos = graphPoint(e);
         person.x = Math.max(bounds.left+8, Math.min(bounds.right-8, pos.x));
         person.y = Math.max(bounds.top+8, Math.min(bounds.bottom-8, pos.y));
@@ -228,9 +373,10 @@
         g.setAttribute('transform', `translate(${person.x},${person.y})`);
       });
       const finishDrag = () => {
-        if (!dragging) return;
-        dragging = false; g.style.cursor='grab';
-        if (moved) persist();
+        if (draggingId !== person.id) return;
+        draggingId = null; g.style.cursor='grab';
+        if (moved) store.put(person);
+        if (renderDeferred) render();
       };
       g.addEventListener('pointerup', finishDrag);
       g.addEventListener('pointercancel', finishDrag);
@@ -242,27 +388,42 @@
       const dot=document.createElement('i'); dot.className='dot';
       const name=document.createElement('span'); name.textContent=person.name;
       const remove=document.createElement('button'); remove.type='button'; remove.setAttribute('aria-label',`Remove ${person.name}`); remove.textContent='×';
-      remove.addEventListener('click',()=>{people=people.filter(p=>p.id!==person.id);render();persist();});
+      remove.addEventListener('click',()=>store.remove(person.id));
       chip.append(dot,name,remove); list.append(chip);
     });
   }
 
+  // New Matrix opens a fresh, empty matrix at its own link. The current one
+  // stays at its link and in "Your other matrices".
   function newMatrix() {
-    if (people.length && !confirm('Start a new matrix? This removes everyone from the graph.')) return;
-    people = [];
-    pendingName = null;
-    document.getElementById('plotWrap').classList.remove('placing');
-    try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
-    render();
-    hint.textContent = 'Add a person, then click anywhere on the graph to place their name.';
-    saveStatus.textContent = 'New matrix started.';
+    location.assign(matrixUrl(randomId(14)));
+  }
+
+  async function shareMatrix() {
+    const url = matrixUrl(matrixId);
+    if (store && !store.live) {
+      setStatus('Live sharing is not switched on yet, so people you send this link to will see an empty matrix.');
+    }
+    if (navigator.share) {
+      try { await navigator.share({ title: 'The Chill Matrix', url }); return; }
+      catch (err) { if (err.name === 'AbortError') return; }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      if (store?.live) setStatus('Link copied. Anyone with it can view and edit this matrix.', true);
+    } catch (_) {
+      prompt('Copy this link to share the matrix:', url);
+    }
   }
 
   addBtn.addEventListener('click', addPerson);
   saveBtn.addEventListener('click', saveBackup);
   newBtn.addEventListener('click', newMatrix);
+  shareBtn.addEventListener('click', shareMatrix);
   hitArea.addEventListener('click', placePerson);
+  rememberMatrix(matrixId);
   render();
+  connect();
 })();
 </script>
 </body>

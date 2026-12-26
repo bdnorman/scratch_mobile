@@ -82,7 +82,26 @@ to get a full-screen app icon.
 `docs/chill-matrix/index.html` is a separate single-page app served at
 https://bdnorman.github.io/scratch_mobile/chill-matrix/. Place people on a
 four-quadrant "chill" graph, drag them around, and export the graph as a PDF.
-People are saved in the browser's local storage. **New Matrix** clears the
-graph and that saved state. **Save PDF** opens a print window containing only
-the matrix, with zero page margins so the browser adds no header or footer
-text; printing the main page directly also hides everything but the matrix.
+
+- **Every matrix has its own link** (`?m=<id>`). **New Matrix** opens a fresh
+  one at a new link; earlier ones stay at their links and are listed under
+  "Your other matrices". Opening the bare page reopens the last matrix used.
+- **Share** sends or copies the link. Anyone with it can view and edit, and
+  changes appear live for everyone, once Firebase is connected (below).
+  Without Firebase, each matrix is saved only in the browser that made it.
+- **Save PDF** opens a print window containing only the matrix, with zero page
+  margins so the browser adds no header or footer text.
+
+### Turning on live sharing (Firebase, free Spark plan)
+
+1. At https://console.firebase.google.com, add a project. Analytics can be off.
+   The Spark plan has no billing, so usage can't cost anything.
+2. **Build → Firestore Database → Create database**, production mode, any location.
+3. In Firestore's **Rules** tab, paste `chill-matrix/firestore.rules` and publish.
+   The rules only allow people with a matrix's link to read and edit it,
+   and only accept a name (up to 60 characters) and a position.
+4. **Project settings → General → Your apps → Web (`</>`)**, register an app
+   (no Hosting needed) and copy the `firebaseConfig` object.
+5. Set `FIREBASE_CONFIG` near the top of the script in
+   `docs/chill-matrix/index.html` to that object. These values are meant to be
+   public; the rules control access.
